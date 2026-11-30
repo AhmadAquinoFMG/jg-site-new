@@ -6,9 +6,9 @@
  * Reached after the funnel form is submitted (funnel.js redirects here).
  * Static confirmation screen: assigned-specialist messaging + a click-to-call
  * CTA and a "your file is held for N:00" countdown timer (urgency device).
- * Copy/hold-time come from config.php → ['prequal']. The CTA number comes from
- * the `buyers` registry, not config: the matched buyer's `did`, else the `did` of
- * the row named by ['prequal']['cta_buyer'].
+ * Copy/hold-time come from config.php → ['prequal']. The CTA number is the
+ * site-wide ['brand']['cta_phone'], the same as the header on every page; the
+ * `buyers` registry now only decides the logo.
  */
 session_start();
 
@@ -138,6 +138,13 @@ if ($jgDid !== null) {
     $ctaTel   = phone_tel_href($ctaPhone);
 }
 
+/* One number site-wide. This site serves a single call offer (Everflow 1072),
+   so the CALL NOW button shows and dials the same number as the header on
+   index.php — ['brand']['cta_phone'] — whichever buyer took the lead. The
+   buyer lookup above still decides the logo; only the number is overridden. */
+$ctaPhone = (string) ($cfg['brand']['cta_phone'] ?? $cfg['brand']['phone']);
+$ctaTel   = phone_tel_href($ctaPhone);
+
 /* Everflow conversion. submit.php stashes the affid here only after it accepted
    the lead, so this can't fire for a visitor who merely opened the page. The
    offer comes from that affid (includes/everflow.php); no affid stashed means
@@ -206,6 +213,13 @@ if ($ctaIsHouseNumber) {
 }
 $cgOn = $cg['enabled'] && $cg['organization_id'] !== '' && $cgSourceId !== ''
     && buyer_uses_callgrid($ctaBuyer);
+
+/* DISABLED: the CTA now carries the site-wide number (see $ctaPhone above), not
+   a buyer's DID, so the per-buyer CallGrid source no longer matches it. The
+   header's CallGrid (includes/header.php, CALLGRID_SOURCE_HEADER) tracks that
+   number on this page exactly as on index.php, swapping both the header and
+   this CTA. Kept for rollback. */
+$cgOn = false;
 
 /* CallGrid custom tags — the lead's details, forwarded so its webhook template
    ([[tag:lead_id]], [[tag:email]], …) resolves against a real call.

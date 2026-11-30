@@ -143,7 +143,7 @@ $og_image         = $origin . '/assets/img/og-image.png?v=' . $cfg['asset_versio
                     'name'        => $cfg['brand']['name'],
                     'url'         => $origin . '/',
                     'logo'        => $origin . '/assets/img/footer-logo.png',
-                    'telephone'   => $cfg['brand']['phone'],
+                    'telephone'   => $cfg['brand']['cta_phone'] ?? $cfg['brand']['phone'],
                     'address'     => [
                         '@type'           => 'PostalAddress',
                         'streetAddress'   => $cfg['brand']['address'][0],

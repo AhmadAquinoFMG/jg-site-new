@@ -563,15 +563,21 @@ return [
     ],
 
     // ---- CallGrid (call tracking on the post-submit page) ----------------
-    // Loaded on thank-you.php only — that's the one page with a click-to-call
-    // CTA, so it's the only place a tracking number has anything to swap. The
-    // SDK reads both ids off the script tag's data-* attributes.
+    // thank-you.php loads it for the routed buyer's CTA; every other page with
+    // the header loads it for the header CTA (includes/header.php), and only
+    // when header_source_id is set. The SDK reads its ids off the script tag's
+    // data-* attributes.
     // Set CALLGRID_ENABLED=0 to skip loading it (local dev / staging).
     'callgrid' => [
         'enabled'            => env('CALLGRID_ENABLED', '1') === '1',
         'src'                => env('CALLGRID_SRC', 'https://cdn.callgrid.com/callgrid.js'),
         'organization_id'    => env('CALLGRID_ORGANIZATION_ID', 'cmnopd1vu002k07iqj9hif1he'),
         'campaign_source_id' => env('CALLGRID_CAMPAIGN_SOURCE_ID', 'cmsgf75n403x307lbj6dbmass'),
+
+        // Campaign source behind ['brand']['cta_phone'] (the header CTA). Empty =
+        // header tracking off: no fallback to campaign_source_id, which would
+        // route header calls into a different campaign.
+        'header_source_id' => trim((string) env('CALLGRID_SOURCE_HEADER', '')),
 
         // A buyer whose own DID is a CallGrid line on a campaign of its own, keyed
         // by `buyers.name` (case-insensitive). The house number always uses
