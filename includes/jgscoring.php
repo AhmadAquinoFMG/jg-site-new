@@ -116,7 +116,8 @@ if (!function_exists('jgscoring_score')) {
                 'debt_amount'          => (string) $debtAmount,
                 // JG's own misspelling — see the note above.
                 'employement_status'   => (string) (($jg['employment_map'] ?? [])[$employment] ?? ''),
-                'client_ip'            => (string) ($row['ip'] ?? ''),
+                // JG asked for the Everflow transaction id in this field, not the IP.
+                'client_ip'            => (string) ($row['ef_transaction_id'] ?? ''),
                 'campaign_source'      => (string) ($row['affid'] ?? ''),
                 'trustedform_cert_url' => (string) ($row['trustedform_url'] ?? ''),
             ],
