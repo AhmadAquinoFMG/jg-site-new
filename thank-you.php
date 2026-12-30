@@ -16,17 +16,28 @@ $cfg = require __DIR__ . '/config.php';
 require __DIR__ . '/includes/assets.php';
 $e   = fn($s) => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
 
-$route = strtolower(trim((string) ($_GET['route'] ?? 'qualified')));
-if (!in_array($route, ['qualified', 'incharge', 'decline', 'bot', 'student', 'unverified'], true)) {
-    $route = 'qualified';
-}
-$declineOffer = (string) ($_GET['decline'] ?? '') === '1';
 $leadId = max(0, (int) ($_GET['lead_id'] ?? 0));
+
+/* Routing comes from the trusted routing state submit.php wrote for THIS
+   submission (includes/routing-state.php): the session copy, else the signed
+   ?rs= copy. ?route= and ?decline= are still on the URL for CallGrid's tags but
+   decide nothing here. No trusted state (direct visit, expired, tampered) ->
+   'unknown': neutral copy, no savings estimate, no offerwall. */
+require_once __DIR__ . '/includes/routing-state.php';
+$routingResolved = routing_state_resolve($_GET, $_SESSION, $cfg, time(), $leadId > 0 ? $leadId : null);
+$routingState = $routingResolved['state'];
+$route = $routingState !== null ? $routingState['tier'] : 'unknown';
+if (!in_array($route, ['qualified', 'incharge', 'decline', 'bot', 'student', 'unverified', 'unknown'], true)) {
+    $route = 'unknown';
+}
+$declineOffer = $routingState !== null && $routingState['decline_offer'];
+$routingConflicts = $routingState !== null ? routing_state_conflicts($routingState, $_GET) : [];
 /* 'unverified' ($0 or no credit read, see lead_routing_decision()) shares the
    decline band's neutral copy and hides the savings estimate — nothing was
-   verified to pre-qualify against — but keeps JG's branding and DID and gets
-   no offerwall (that is driven by ?decline=, which this tier never sets). */
-$isLowDebtDecline = $route === 'decline' || $route === 'unverified';
+   verified to pre-qualify against — but keeps JG's branding and DID. It gets
+   the offerwall only when the state's decline_offer is set (a self-reported
+   "Less than $10,000" answer). 'unknown' (no trusted state) gets the same neutral treatment. */
+$isLowDebtDecline = $route === 'decline' || $route === 'unverified' || $route === 'unknown';
 /* The student-loan band (see lead_routing_decision()). Not a decline — the lead
    was sold — so it keeps the pre-qualified title, the buyer logo and the buyer's
    own CALL NOW number, and gets no offerwall. */
@@ -35,11 +46,11 @@ $isStudentRoute = $route === 'student';
 $pq        = $cfg['prequal'];
 $holdSecs  = max(1, (int) $pq['hold_minutes']) * 60;           // countdown seconds
 
-// Estimated savings (40% of the debt figure submit.php used), stashed in the
-// session by submit.php — never exposed in the URL, so it can't be edited or
-// replayed. Persists across reloads/bookmarks of this page; index.php clears
-// it when a visitor starts the funnel over. Absent/zero hides the callout.
-$estimatedSavings = max(0, (int) ($_SESSION['prequal_savings'] ?? 0));
+// Estimated savings (40% of the debt figure submit.php used), held in this
+// submission's routing state — never in the URL (the signed copy omits it) and
+// never the session-wide key another submission may have overwritten. Absent
+// or zero hides the callout.
+$estimatedSavings = max(0, (int) ($routingState['savings'] ?? 0));
 
 // Greeting name. Rides in the URL (config ['redirect']['params']) like ?buyer=,
 // so it is visitor-editable and decorative only — never read for anything that
@@ -158,9 +169,52 @@ require_once __DIR__ . '/includes/everflow.php';
 require_once __DIR__ . '/includes/redirect.php';   // redirect_param_names(), for the CallGrid tags below
 require_once __DIR__ . '/includes/routing.php';
 
-$offerwallUrl = $declineOffer
-    ? decline_offerwall_url($_GET, $cfg['lead_routing'] ?? [])
-    : null;
+/* Offerwall URL: attribution bound to the submission wins over the visible
+   query (a session state carries every attribution key; a signed one carries
+   affid / oid / ef_transaction_id). Plus ?rid= / ?rs= so the offerwall can
+   resolve the same state. */
+$offerwallUrl = null;
+if ($declineOffer) {
+    $owLead = array_merge($_GET, $routingState['attribution']);
+    if ($routingResolved['status'] === 'session') {
+        $owLead['student_debt'] = $routingState['student_debt'];
+    }
+    $offerwallUrl = routing_state_url(decline_offerwall_url($owLead, $cfg['lead_routing'] ?? []), $routingState, $cfg);
+}
+
+/* Offer analytics context (docs/offer-analytics.md). Nonpersonal only.
+   offer_analytics_context() is the single test/live decision; the routing
+   decision is reported on the page placement, the View offers navigation on
+   the decline CTA placement, both grouped by the same routing outcome. */
+$oa = $cfg['offer_analytics'] ?? [];
+$owScope = offer_analytics_context((string) ($_SERVER['HTTP_HOST'] ?? ''), $cfg, $routingState, $_GET);
+$owDecision = offer_placement_group('thank_you_page', $routingState, $routingResolved['status']);
+$owPlacement = offer_placement_group('thank_you_decline_cta', $routingState, $routingResolved['status']);
+$owContext = [
+    'site' => (string) ($oa['site'] ?? ''),
+    'tracking_version' => (string) ($oa['tracking_version'] ?? 'ow1'),
+    'environment' => $owScope['environment'],
+    'environment_reason' => $owScope['environment_reason'],
+    'scope' => $owScope['scope'],
+    'is_test' => $owScope['is_test'],
+    'test_reason' => $owScope['test_reason'],
+    'routing_id' => $routingState['routing_id'] ?? '',
+    'state_status' => $routingResolved['status'],
+    'state_reason' => $routingResolved['reason'],
+    'state_conflicts' => implode(',', $routingConflicts),
+    'routing_tier' => $route,
+    'decline_eligible' => $declineOffer,
+    'source_campaign_id' => $routingState['source_campaign_id'] ?? 'unknown',
+    'source_campaign_status' => $routingState['source_campaign_status'] ?? 'unbound',
+    'source_campaign_reason' => $routingState['source_campaign_reason'] ?? 'no_routing_state',
+    'source_campaign_claimed' => $routingState['source_campaign_claimed'] ?? '',
+    'decision_placement' => 'thank_you_page',
+    'decision_placement_group' => $owDecision['group'],
+    'placement' => 'thank_you_decline_cta',
+    'placement_group' => $owPlacement['group'],
+    'placement_reason' => $owPlacement['reason'],
+    'offerwall_url' => $offerwallUrl,
+];
 
 /* TEMPORARILY DISABLED: LeadProsper owns Everflow conversion firing. The
    original session read is preserved for rollback; forcing null prevents this
@@ -310,6 +364,7 @@ if ($cgOn) {
         jgTrack('event_view_thank_you', {
             has_savings: <?= $estimatedSavings > 0 ? 'true' : 'false' ?>,
             estimated_savings: <?= (int) $estimatedSavings ?>,
+            // From the trusted routing state, not the URL ('unknown' without one).
             routing_tier: <?= json_encode($route) ?>,
             decline_offer: <?= $declineOffer ? 'true' : 'false' ?>
         });
@@ -512,10 +567,19 @@ if ($cgOn) {
             <?php endif; ?>
 
             <?php if ($declineOffer && $offerwallUrl !== null): ?>
-                <aside class="prequal-options" aria-label="Additional financial options">
-                    <strong>We&rsquo;ve also prepared additional options for you.</strong>
-                    <span>The decline options will open in a separate tab while this page remains open.</span>
-                    <a href="<?= $e($offerwallUrl) ?>" target="jg-decline-options" rel="noopener">View additional options</a>
+                <?php /* Manual "View offers". Works without JS (a plain link to a
+                         new tab). assets/js/decline-options.js adds the
+                         navigation id, the activation event, and — when no new tab
+                         is confirmed (popup blocked, in-app browser) — reveals
+                         the same-tab link below. */ ?>
+                <aside class="prequal-options" aria-labelledby="view-offers-title">
+                    <strong id="view-offers-title">We&rsquo;ve also prepared additional options for you.</strong>
+                    <span>Your options open in a separate tab while this page remains open.</span>
+                    <p class="prequal-options__status" id="view-offers-status" role="status" aria-live="polite" hidden></p>
+                    <a class="prequal-options__button" id="view-offers" href="<?= $e($offerwallUrl) ?>"
+                        target="_blank" rel="noopener noreferrer" data-ow-open="new_tab">View offers<span class="visually-hidden"> (opens in a new tab)</span></a>
+                    <a class="prequal-options__here" id="view-offers-here" href="<?= $e($offerwallUrl) ?>"
+                        data-ow-open="same_tab" hidden>Open offers in this tab instead</a>
                 </aside>
             <?php endif; ?>
 
@@ -661,26 +725,13 @@ if ($cgOn) {
             }, 1000);
         })();
     </script>
-    <?php if ($declineOffer && $offerwallUrl !== null): ?>
-        <script>
-            /* Match the TDO flow: the original/main tab is already the TY page.
-               After 1.5 seconds, make one isolated offerwall open with no opener
-               relationship and no focus/blur calls. TY remains untouched. */
-            (function() {
-                var openedKey = 'jg_offerwall_opened_<?= (int) $leadId ?>';
-                var offerwallUrl = <?= json_encode($offerwallUrl, JSON_UNESCAPED_SLASHES) ?>;
+    <?php /* Routing decision + (decline only) automatic offerwall opening and the
+             manual "View offers" action. Rendered for every route so the routing
+             decision event covers qualified, ineligible and unknown states too. */ ?>
+    <script type="application/json" id="ow-routing"><?= json_encode($owContext, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES) ?></script>
+    <script src="assets/js/offer-context.js?v=1"></script>
+    <script src="assets/js/decline-options.js?v=2"></script>
 
-                setTimeout(function() {
-                    try {
-                        if (sessionStorage.getItem(openedKey) === '1') return;
-
-                        sessionStorage.setItem(openedKey, '1');
-                        window.open(offerwallUrl, '_blank', 'noopener,noreferrer');
-                    } catch (ignore) {}
-                }, 1500);
-            })();
-        </script>
-    <?php endif; ?>
 </body>
 
 </html>

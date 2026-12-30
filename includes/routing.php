@@ -49,6 +49,10 @@ function lead_routing_buyer_matches(?string $name, string $token): bool
  * @param array       $cfg           ['lead_routing'] config.
  * @param int|null    $studentDebt   Equifax student-loan total; null when unread.
  * @param string|null $acceptedBuyer Buyer LeadProsper reported, or null.
+ * @param string|null $selfReportedDebt The visitor's debt_amount answer. Used
+ *                    for one thing only: an 'unverified' lead whose answer is
+ *                    in unverified_offerwall_debt also gets the offerwall. It
+ *                    never changes the tier, the buyer or any sale band.
  *
  * @return array{tier:string,buyer:string,decline_offer:bool,has_credit_read:bool,
  *               total_debt:?int,student_debt:?int,student_offer:bool}
@@ -62,7 +66,8 @@ function lead_routing_decision(
     bool $isBot,
     array $cfg,
     ?int $studentDebt = null,
-    ?string $acceptedBuyer = null
+    ?string $acceptedBuyer = null,
+    ?string $selfReportedDebt = null
 ): array {
     $qualifyMin = max(0, (int) ($cfg['qualify_min'] ?? 10000));
     $houseBuyer = trim((string) ($cfg['house_buyer'] ?? 'JG Wentworth'));
@@ -114,13 +119,18 @@ function lead_routing_decision(
     if ($debt === null || $debt === 0) {
         /* No verified figure: the credit read returned $0, or never returned at
            all. These go to JG (non-billable on LeadProsper's side, which sees
-           total_debt=0), so the page shows JG's branding and DID, and no
-           offerwall — its offers would compete with JG for the same consumer.
-           Its own tier, not 'qualified': nothing was verified, so thank-you.php
+           total_debt=0), so the page shows JG's branding and DID. No offerwall
+           by default (its offers compete with JG for the same consumer), except
+           for a self-reported under-$10k answer (below; business decision
+           2026-12-30). Its own tier, not 'qualified': nothing was verified, so thank-you.php
            shows neither the pre-qualified copy nor a savings estimate. */
         $tier = 'unverified';
         $buyer = $houseBuyer;
-        $decline = false;
+        /* The offerwall only (tier, buyer, branding and DID stay JG's): a
+           visitor who said they owe under $10k, when the credit read gave us
+           nothing to contradict it. Exact label match against config. */
+        $decline = $selfReportedDebt !== null
+            && in_array(trim($selfReportedDebt), (array) ($cfg['unverified_offerwall_debt'] ?? []), true);
     } elseif ($debt >= $qualifyMin) {
         $tier = 'qualified';
         $buyer = $houseBuyer;
@@ -198,12 +208,10 @@ function offerwall_attribution_keys(): array
 /**
  * Attribution subs on every offerwall CTA.
  *
- * Partner sub (sub1-sub5): config everflow.partner_click_subs names, per affid,
- * the sub that partner's Everflow global postback reads as its transaction /
- * click id. The partner's own value for that sub, as sent on their link to us,
- * is copied onto the CTA under the same name, so an offerwall conversion fires
- * their postback with an id their tracker recognises. Needs only affid and
- * that value; unmapped affiliates get nothing.
+ * No partner click ids: every offerwall click is credited to affiliate 1071
+ * (OFFERWALL_EF_AFFILIATE_ID), so partner postbacks never fire from here. The
+ * publisher is named in sub10 instead (everflow_offerwall_sub10(), set client
+ * side by assets/js/offerwall.js).
  *
  * sub7/sub8/sub9: the parent Everflow click (needs oid, affid and click id).
  * The site has one offer (config everflow.offer_id, 1072), the same one the
@@ -224,11 +232,6 @@ function decline_offerwall_cta_url(string $url, array $lead, array $everflow): s
     }
 
     $set = [];  // sub => raw value, in output order
-    $partnerSub = (string) ($everflow['partner_click_subs'][$affid] ?? '');
-    if (preg_match('/^sub[1-5]$/', $partnerSub) && $read($partnerSub) !== '') {
-        $set[$partnerSub] = $read($partnerSub);
-    }
-
     $clickId = $read('ef_transaction_id') ?: $read('transaction_id');
     if ($read('oid') !== '' && $clickId !== '') {
         $parentOfferId = (string) everflow_offer_for_affid($affid, $everflow, $read('oid'));

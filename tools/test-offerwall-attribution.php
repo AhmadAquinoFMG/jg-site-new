@@ -7,7 +7,6 @@ $cfg = [
     'offer_id' => '1072',
     'offer_name' => 'jg_bid_on_calls_cpl',
     'decline_event_id' => '1585',
-    'partner_click_subs' => ['819' => 'sub1', '1024' => 'sub2', '464' => 'sub5', '666' => 'sub6'],
 ];
 $parent = '1072_jg_bid_on_calls_cpl';
 $check = static function (bool $ok, string $message): void {
@@ -21,6 +20,7 @@ $query = static function (string $url): array {
 };
 
 foreach (array_merge($offers['campaigns'], $offers['student_campaigns']) as $offer) {
+    $offer['cta_link'] ??= 'https://example.com/no-static-link';   // API-only cards
     foreach (['1225', '989', '777'] as $affid) {
         $lead = ['oid' => '1072', 'affid' => $affid, 'ef_transaction_id' => 'parent-click'];
         $q = $query(decline_offerwall_cta_url($offer['cta_link'], $lead, $cfg));
@@ -62,27 +62,13 @@ $check(str_contains(decline_offerwall_cta_url($url, $lead, $cfg), 'sub7=preferre
 $lead['affid'] = ['989'];
 $check(decline_offerwall_cta_url($url, $lead, $cfg) === $url, 'Reject array input');
 
-// ---- Partner's own inbound id, in the sub their global postback reads ----
-// Never our ef_transaction_id (ef1) in sub1-sub5.
+// ---- No partner click ids: every offerwall click is credited to 1071 ----
 $base = ['oid' => '1072', 'ef_transaction_id' => 'ef1', 'sub1' => 'p1', 'sub2' => 'p2', 'sub5' => 'p5', 'sub6' => 'p6'];
-// 819 reads {sub1}: sub1 carries the partner's value, sub7 ours.
-$check(decline_offerwall_cta_url('https://example.com/o', ['affid' => '819'] + $base, $cfg)
-    === 'https://example.com/o?sub1=p1&sub7=ef1&sub8=1585&sub9=' . $parent, '819 -> partner value in sub1');
-// 464 reads {sub5}; an existing sub5 on the link is replaced, not duplicated.
-$check(decline_offerwall_cta_url('https://example.com/o?sub5=stale', ['affid' => '464'] + $base, $cfg)
-    === 'https://example.com/o?sub5=p5&sub7=ef1&sub8=1585&sub9=' . $parent, '464 -> partner value in sub5, stale replaced');
-// 1024 reads {sub2}.
-$check(($query(decline_offerwall_cta_url('https://example.com/o', ['affid' => '1024'] + $base, $cfg))['sub2'] ?? '') === 'p2', '1024 -> partner value in sub2');
-// Unmapped partner: no partner sub, sub7 only.
-$q = $query(decline_offerwall_cta_url('https://example.com/o', ['affid' => '777'] + $base, $cfg));
-$check(!isset($q['sub1']) && !isset($q['sub2']) && !isset($q['sub5']) && ($q['sub7'] ?? '') === 'ef1', 'Unmapped affid gets no partner sub');
-// Mapping outside sub1-sub5 is ignored.
-$check(!isset($query(decline_offerwall_cta_url('https://example.com/o', ['affid' => '666'] + $base, $cfg))['sub6']), 'Only sub1-sub5 may be a partner sub');
-// Mapped partner with no inbound value: nothing in that sub (not our click id).
-$check(decline_offerwall_cta_url('https://example.com/o', ['affid' => '819', 'oid' => '1072', 'ef_transaction_id' => 'e'], $cfg)
-    === 'https://example.com/o?sub7=e&sub8=1585&sub9=' . $parent, 'Missing partner value adds nothing');
-// Partner value still passes when our own click is missing.
-$check(decline_offerwall_cta_url('https://example.com/o', ['affid' => '819', 'sub1' => 'p1'], $cfg) === 'https://example.com/o?sub1=p1', 'Partner sub independent of parent click');
+foreach (['819', '464', '1024', '1225', '777'] as $affid) {
+    $check(decline_offerwall_cta_url('https://example.com/o', ['affid' => $affid] + $base, $cfg)
+        === 'https://example.com/o?sub7=ef1&sub8=1585&sub9=' . $parent, "$affid: partner sub values never reach the CTA");
+}
+$check(decline_offerwall_cta_url('https://example.com/o', ['affid' => '819', 'sub1' => 'p1'], $cfg) === 'https://example.com/o', 'No parent click: link unchanged');
 
 // Live config: offer 1072 only, decline event 1585, for any oid.
 $liveEf = (require __DIR__ . '/../config.php')['everflow'];
@@ -90,10 +76,5 @@ $check(everflow_offer_for_affid('300', $liveEf, '1067') === '1072', 'Live config
 $check(everflow_offer_for_affid('300', $liveEf) === '1072', 'Live config: no oid resolves to 1072');
 $check(str_contains(decline_offerwall_cta_url('https://example.com/o', ['oid' => '915', 'affid' => '300', 'ef_transaction_id' => 'x'], $liveEf), 'sub8=1585&sub9=' . $parent), 'Live config: CTA gets sub8=1585 & sub9=' . $parent);
 
-// Live config: every mapping must name sub1-sub5.
-$live = $liveEf['partner_click_subs'] ?? [];
-$check($live !== [], 'config partner_click_subs is empty');
-foreach ($live as $affid => $sub) {
-    $check(ctype_digit((string) $affid) && preg_match('/^sub[1-5]$/', $sub) === 1, "config partner_click_subs[$affid] invalid");
-}
+$check(!isset($liveEf['partner_click_subs']), 'partner_click_subs must stay removed');
 echo "Offerwall attribution checks passed for all general and student offers.\n";

@@ -169,7 +169,9 @@ instead of coming back as a 422 from the final Submit.
   `https://jgdebtrelief.com/?oid=1072&affid=1225`. `?oid=` is still captured and
   forwarded to LeadProsper but has no say in routing. Decline offerwall CTAs
   carry `sub8=1585` (1072's Decline Offer Revenue event) and
-  `sub9=1072_jg_bid_on_calls_cpl`.
+  `sub9=1072_jg_bid_on_calls_cpl`. Every offerwall link is credited to affiliate
+  1071, whoever sent the visitor; the visitor's own affiliate is in `sub10`. See
+  `docs/offer-analytics.md`.
   - *Click* — `assets/js/tracking/everflow.js`, lazy-loaded on first
     interaction/4s timeout/form submit. Writes `affid` + `ef_transaction_id` into
     hidden fields that ride along with the lead to LeadProsper.

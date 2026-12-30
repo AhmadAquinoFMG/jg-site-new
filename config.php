@@ -46,7 +46,7 @@ return [
     // ---- Asset cache-busting -------------------------------------------
     // Bump this whenever CSS/JS changes so browsers/CDNs fetch fresh files.
     // Appended to asset URLs as ?v=… in index.php / thank-you.php.
-    'asset_version' => '48',
+    'asset_version' => '49',
 
     // ---- Analytics: Umami -----------------------------------------------
     // Privacy-friendly analytics. Used to measure funnel drop-off (which field
@@ -67,6 +67,35 @@ return [
     'umami' => [
         'src'        => 'https://cloud.umami.is/script.js',
         'website_id' => '40f1f6d9-80c1-49cf-b6ef-0280ac052f83',
+    ],
+
+    // ---- Decline-offer routing state + offer analytics -----------------
+    // See docs/offer-analytics.md for the event schema and report key.
+    //
+    // production_hosts: the EXACT hostnames whose traffic may carry the 'live'
+    // scope in offer report keys, decided by host alone (APP_ENV is not
+    // consulted). Anything else (localhost, staging, a preview host) reports as
+    // scope 'test'. EMPTY by default, so every host reports 'test' until
+    // OFFER_ANALYTICS_PRODUCTION_HOSTS is set in .env (comma-separated, no
+    // scheme; list the www. form too if it serves the funnel).
+    //
+    // site: tells this site's events apart from the main JG Debt Relief site,
+    // which reports to the same Umami website id under 'jgdebtrelief'.
+    //
+    // routing_state_key: HMAC key that signs the routing state carried on the
+    // thank-you and offerwall URLs (?rs=). The session copy works without it;
+    // the signed copy is what lets a visitor whose session was lost (new
+    // browser, expired cookie) still be recognised. Empty = signing off and the
+    // session is the only trusted source. Set a long random value in .env.
+    'offer_analytics' => [
+        'site'              => 'jg_bid_on_calls',
+        'tracking_version'  => 'ow1',
+        'production_hosts'  => array_values(array_filter(array_map(
+            static fn($h) => strtolower(trim($h)),
+            explode(',', env('OFFER_ANALYTICS_PRODUCTION_HOSTS', ''))
+        ), fn($v) => $v !== '')),
+        'routing_state_key' => env('ROUTING_STATE_KEY', ''),
+        'routing_state_ttl' => (int) env('ROUTING_STATE_TTL', '86400'),   // 24h
     ],
 
     // ---- TikTok Pixel --------------------------------------------------
@@ -467,55 +496,24 @@ return [
         'decline_event_id' => '1585',
         'domain' => env('EVERFLOW_DOMAIN', 'www.f0cg2trk.com'),
 
-        // affid => the sub (sub1-sub5) that partner's Everflow GLOBAL postback
-        // reads as its click/transaction id. decline_offerwall_cta_url() copies
-        // the partner's own value for that sub (from their link to us) onto
-        // every offerwall CTA, so an offerwall conversion fires their postback
-        // with their id. Our click/event/offer ride sub7/sub8/sub9.
-        //
-        // Source: Everflow pixels (pixel_level=global, status=active) for every
-        // affiliate with traffic on 914/915, pulled 2026-11-20. Only postbacks
-        // carrying both a payout macro and a click/transaction id count; the
-        // network's own www.f0cg2trk.com postbacks are ignored. Affiliates not
-        // listed (no qualifying postback) get no partner sub.
-        'partner_click_subs' => [
-            '336'  => 'sub5', // Madrivo Media - EMAIL      transaction_id={sub5}&amount
-            '362'  => 'sub1', // RXMG Advertising           hash={sub1}&ate={payout_amount}
-            '416'  => 'sub4', // web IT d.o.o.              subid={sub4}&payout
-            '452'  => 'sub2', // Spooky Marketing           click_id={sub2}&payout
-            '459'  => 'sub2', // Addicted Affiliate         transaction_id={sub2}&amount
-            '464'  => 'sub5', // Tillman Consulting         transaction_id={sub5}&amount
-            '493'  => 'sub2', // Wild Bear Ads              transaction_id={sub2}&amount
-            '527'  => 'sub2', // The5 Corp                  click_id={sub2}&payout
-            '566'  => 'sub2', // Monarch Media              transaction_id={sub2}&amount
-            '669'  => 'sub2', // Click Ventures             clickid={sub2}&sum
-            '705'  => 'sub2', // Green Bamboo               transaction_id={sub2}&amount
-            '819'  => 'sub1', // Four Winds Digital         clickid={sub1}&sum
-            '837'  => 'sub2', // Electrified                transaction_id={sub2}&amount
-            '848'  => 'sub2', // Transparent Affiliate      transaction_id={sub2}&amount
-            '884'  => 'sub2', // SparkAds - Social          transaction_id={sub2}&amount
-            '894'  => 'sub2', // Strat Media - SOCIAL       clickid={sub2}&sum
-            '909'  => 'sub2', // XI LEADS                   transaction_id={sub2}&amount
-            '910'  => 'sub2', // Nifty Marketing            cid={sub2}&payout
-            '959'  => 'sub2', // 3K Marketing               clickid={sub2}&sum
-            '991'  => 'sub2', // Trust Engage               transaction_id={sub2}&amount
-            '1024' => 'sub2', // FMG Internal - PigeonFi    click_id={sub2}&payout
-            '1149' => 'sub2', // Axe Revenue                click_id={sub2}&payout
-            '1225' => 'sub1', // Bid on Calls               transaction_id={sub1}&amount
-        ],
-
         // Offerwall tracking links (offerwall.php -> everflow_tracking_link()).
         // Campaigns in includes/offerwall-campaigns.php that carry an
-        // 'ef_offer_id' get their CTA generated per visitor by Everflow's
-        // Network API (POST /v1/networks/tracking/offers/clicks) with
-        // network_affiliate_id = the visit's ?affid= and is_redirect_link=true.
-        // No API key, no/non-numeric affid, or an API failure -> the campaign's
-        // static cta_link is used instead, so the wall never shows a dead CTA.
-        // Links are cached on disk per offer+affid (they don't change), and a
+        // 'ef_offer_id' get their CTA generated by Everflow's Network API
+        // (POST /v1/networks/tracking/offers/clicks) for affiliate 1071
+        // (OFFERWALL_EF_AFFILIATE_ID in includes/everflow.php), whoever the
+        // visitor's publisher was, with is_redirect_link=true. No API key or an
+        // API failure -> the campaign's static cta_link; no link at all -> the
+        // card is hidden. Links are cached on disk per offer+affiliate, and a
         // failure is cached briefly so an Everflow outage doesn't make every
         // offerwall view wait on the timeout.
+        //
+        // The visitor's publisher rides sub10 = <affid>_<name> on every outbound
+        // Everflow link (everflow_offerwall_sub10()). The name comes from
+        // GET {affiliate_api_endpoint}{affid}, cached in the same folder: 24h
+        // for a name, 5 minutes for a failure.
         'api_key'          => env('EVERFLOW_API_KEY', ''),
         'api_endpoint'     => env('EVERFLOW_API_ENDPOINT', 'https://api.eflow.team/v1/networks/tracking/offers/clicks'),
+        'affiliate_api_endpoint' => env('EVERFLOW_AFFILIATE_API_ENDPOINT', 'https://api.eflow.team/v1/networks/affiliates/'),
         'api_timeout'      => (int) env('EVERFLOW_API_TIMEOUT', '3'),
         'link_cache_dir'   => env('EVERFLOW_LINK_CACHE_DIR', __DIR__ . '/cache/everflow'),
         'link_cache_ttl'   => (int) env('EVERFLOW_LINK_CACHE_TTL', '86400'),
@@ -700,15 +698,20 @@ return [
 
     // ---- Post-submit routing -------------------------------------------
     // Verified debt only: >=$10k stays JG. $0 or no credit read also goes to
-    // JG (tier 'unverified': JG branding and DID, no offerwall). InCharge is
-    // temporarily disabled; every verified amount from $1 to under $10k uses
-    // the United under-$10k buyer row and receives the offerwall in a
-    // separate tab. Bots never open the offerwall.
+    // JG (tier 'unverified': JG branding and DID). InCharge is temporarily
+    // disabled; every verified amount from $1 to under $10k uses the United
+    // under-$10k buyer row and receives the offerwall in a separate tab.
+    // An unverified lead also gets the offerwall (still JG branding and DID)
+    // when its self-reported debt answer is one of unverified_offerwall_debt.
+    // Bots never open the offerwall.
     'lead_routing' => [
         'qualify_min'    => (int) env('ROUTING_QUALIFY_MIN', '10000'),
         'house_buyer'    => env('ROUTING_HOUSE_BUYER', 'JG Wentworth'),
         'decline_buyer'  => env('ROUTING_DECLINE_BUYER', 'United Debt - Under $10k'),
         'offerwall_base' => env('OFFERWALL_BASE', 'offerwall.php'),
+        // Exact 'debt_options' labels (step 1 answers) that give an unverified
+        // lead the offerwall. Empty list = unverified leads never get it.
+        'unverified_offerwall_debt' => ['Less than $10,000'],
 
         // ---- Student-loan band -----------------------------------------
         // Equifax reports student/education loans as their own total, excluded

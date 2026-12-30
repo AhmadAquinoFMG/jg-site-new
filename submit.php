@@ -34,6 +34,7 @@ require __DIR__ . '/includes/jgscoring.php';
 require __DIR__ . '/includes/turnstile.php';
 require __DIR__ . '/includes/redirect.php';
 require __DIR__ . '/includes/routing.php';
+require __DIR__ . '/includes/routing-state.php';
 require __DIR__ . '/includes/zapier.php';
 
 logger($cfg); // initialise the operational file logger
@@ -136,6 +137,7 @@ $respondDuplicate = function (int $leadId, string $detectedBy) use ($cfg, $rid) 
 
     $redirectUrl = (string) ($cfg['redirect']['base'] ?? 'thank-you.php');
     $declineUrl = null;
+    $routingId = null;
 
     try {
         $stmt = db($cfg)->prepare('SELECT * FROM leads WHERE id = :id');
@@ -155,7 +157,8 @@ $respondDuplicate = function (int $leadId, string $detectedBy) use ($cfg, $rid) 
                 isset($lead['student_debt']) && $lead['student_debt'] !== ''
                     ? (int) $lead['student_debt']
                     : null,
-                $lead['lp_accepted_buyer'] ?? null
+                $lead['lp_accepted_buyer'] ?? null,
+                isset($lead['debt_amount']) ? (string) $lead['debt_amount'] : null
             );
 
             /* Values redirect_build_url() reads that are not stored under these
@@ -171,19 +174,31 @@ $respondDuplicate = function (int $leadId, string $detectedBy) use ($cfg, $rid) 
             $lead['routing_tier']   = $routing['tier'];
             $lead['decline_offer']  = $routing['decline_offer'] ? '1' : null;
 
-            $redirectUrl = redirect_build_url($lead, $cfg['redirect'] ?? []);
-            if ($routing['decline_offer']) {
-                $declineUrl = decline_offerwall_url($lead, $cfg['lead_routing'] ?? []);
-            }
-
-            /* thank-you.php reads the savings figure from the session, so restore
-               it here too: a retry that never saw the first response would
-               otherwise land on a page with the callout missing. Same 40% of the
-               best available debt figure as the original path. */
+            /* thank-you.php reads the savings figure from the routing state, so
+               restore it here too: a retry that never saw the first response
+               would otherwise land on a page with the callout missing. Same 40%
+               of the best available debt figure as the original path. */
             $debt = isset($lead['total_debt'])
                 ? (int) $lead['total_debt']
                 : leadprosper_debt_bucket_amount((string) ($lead['debt_amount'] ?? ''));
             $_SESSION['prequal_savings'] = (int) round($debt * 0.4);
+
+            /* A fresh routing state for the replayed decision. lp_mode 'test'
+               marks the QA rows (includes/leadprosper.php). */
+            $state = routing_state_build(
+                $leadId, $routing, $lead, ($lead['lp_mode'] ?? '') === 'test',
+                $cfg, time(),
+                in_array($routing['tier'], ['qualified', 'bot'], true) ? (int) round($debt * 0.4) : null
+            );
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                routing_state_store($_SESSION, $state);
+            }
+
+            $redirectUrl = routing_state_url(redirect_build_url($lead, $cfg['redirect'] ?? []), $state, $cfg);
+            if ($routing['decline_offer']) {
+                $declineUrl = routing_state_url(decline_offerwall_url($lead, $cfg['lead_routing'] ?? []), $state, $cfg);
+            }
+            $routingId = $state['routing_id'];
             /* Same reason as the savings figure: a retry that never saw the first
                response would otherwise reach an offerwall with no student card.
                Cleared rather than left stale when this lead carries no balance. */
@@ -210,6 +225,7 @@ $respondDuplicate = function (int $leadId, string $detectedBy) use ($cfg, $rid) 
         'redirect' => $redirectUrl,
         'decline_url' => $declineUrl,
         'lead_id' => $leadId,
+        'routing_id' => $routingId,
         'duplicate' => true,
     ]);
     exit;
@@ -620,9 +636,11 @@ try {
     // rid always ships (safe to expose — no PII) so the client-visible error
     // can be matched to the full trace in logs/*.log. The raw exception detail
     // is included too, but ONLY outside production — never leak DB/host info
-    // (connection strings, table names) to a real visitor.
+    // (connection strings, table names) to a real visitor. The production
+    // hosts (OFFER_ANALYTICS_PRODUCTION_HOSTS) never get it, whatever APP_ENV says.
     $body = ['ok' => false, 'error' => 'server_error', 'rid' => $rid];
-    if (($cfg['app_env'] ?? 'production') !== 'production') {
+    $onProductionHost = offer_analytics_environment((string) ($_SERVER['HTTP_HOST'] ?? ''), $cfg)['environment'] === 'production';
+    if (!$onProductionHost && ($cfg['app_env'] ?? 'production') !== 'production') {
         $body['detail'] = $ex->getMessage();
     }
     echo json_encode($body);
@@ -1025,7 +1043,8 @@ $estimatedSavings = (int) round($debtForSavings * 0.4);
    above the threshold that LeadProsper sold to the student buyer takes the
    student band and keeps that buyer's branding, whatever the unsecured figure
    says. Otherwise: verified >=$10k unsecured debt keeps JG branding; $0 or no
-   credit read also goes to JG ('unverified': JG's DID, no offerwall); and
+   credit read also goes to JG ('unverified': JG's DID; the offerwall only when
+   the visitor answered "Less than $10,000"); and
    (InCharge being temporarily disabled) every verified amount from $1 to under
    $10k uses the United under-$10k buyer row and gets the separate offerwall —
    now carrying the student-loan card when there is any balance at all to carry
@@ -1035,9 +1054,26 @@ $routing = lead_routing_decision(
     $botReason !== null,
     $cfg['lead_routing'] ?? [],
     $studentDebt,
-    $acceptedBuyer
+    $acceptedBuyer,
+    (string) $row['debt_amount']
 );
 $displayBuyer = $routing['buyer'];
+
+/* The authoritative decision for THIS submission (includes/routing-state.php).
+   thank-you.php and offerwall.php read tier, decline eligibility, the savings
+   figure and the bound attribution from here — keyed by routing_id — never from
+   ?route=/?decline= or from a session key a different submission wrote.
+   Savings is null for any tier that does not show it, so a stale figure cannot
+   surface on a later page. */
+$routingState = routing_state_build(
+    $leadId,
+    $routing,
+    $row,
+    $isTestLead,
+    $cfg,
+    time(),
+    $routing['tier'] === 'qualified' || $routing['tier'] === 'bot' ? $estimatedSavings : null
+);
 
 // Handed to thank-you.php via session, not the redirect URL, so the visitor
 // can't edit/replay it by hand. Persists across reloads of thank-you.php;
@@ -1062,6 +1098,7 @@ if (!headers_sent()) {
     $_SESSION['student_debt'] = $routing['student_offer']
         ? (int) $routing['student_debt']
         : null;
+    routing_state_store($_SESSION, $routingState);
 }
 
 /* ---------------------------------------- Everflow conversion handoff
@@ -1134,7 +1171,7 @@ $row['student_debt'] = $routing['student_offer'] ? (int) $routing['student_debt'
 $row['routing_tier'] = $routing['tier'];
 $row['decline_offer'] = $routing['decline_offer'] ? '1' : null;
 
-$redirectUrl = redirect_build_url($row, $cfg['redirect'] ?? []);
+$redirectUrl = routing_state_url(redirect_build_url($row, $cfg['redirect'] ?? []), $routingState, $cfg);
 
 app_log('info', 'lead', 'redirect_built', [
     'rid'     => $rid,
@@ -1145,6 +1182,9 @@ app_log('info', 'lead', 'redirect_built', [
     'params'  => array_keys($cfg['redirect']['params'] ?? []),
     'routing_tier' => $routing['tier'],
     'decline_offer' => $routing['decline_offer'],
+    'routing_id' => $routingState['routing_id'],
+    'source_campaign' => $routingState['source_campaign_id'],
+    'source_campaign_status' => $routingState['source_campaign_status'],
 ]);
 
 $wantsJson = str_contains(strtolower((string) ($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json');
@@ -1160,7 +1200,8 @@ echo json_encode([
     'ok' => true,
     'redirect' => $redirectUrl,
     'decline_url' => $routing['decline_offer']
-        ? decline_offerwall_url($row, $cfg['lead_routing'] ?? [])
+        ? routing_state_url(decline_offerwall_url($row, $cfg['lead_routing'] ?? []), $routingState, $cfg)
         : null,
     'lead_id' => $leadId,
+    'routing_id' => $routingState['routing_id'],
 ]);
