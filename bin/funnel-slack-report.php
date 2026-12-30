@@ -83,7 +83,7 @@ if (PHP_SAPI !== 'cli') {
 // Config
 // ---------------------------------------------------------------------------
 const UMAMI_API_BASE  = 'https://api.umami.is/v1';
-const DEFAULT_WEBSITE = '40f1f6d9-80c1-49cf-b6ef-0280ac052f83'; // must match config.php ['umami']['website_id']
+const DEFAULT_WEBSITE = '6ba7e1f0-22f3-4e3c-8114-736d405e83c0'; // must match config.php ['umami']['website_id']
 const REPORT_TZ       = 'America/New_York';
 const LOW_SAMPLE_MIN  = 15;   // below this many entrants, flag the numbers as noisy
 const HTTP_TIMEOUT    = 20;

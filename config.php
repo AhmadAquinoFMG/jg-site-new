@@ -66,7 +66,7 @@ return [
     // or the UMAMI_WEBSITE_ID env var that overrides it.
     'umami' => [
         'src'        => 'https://cloud.umami.is/script.js',
-        'website_id' => '40f1f6d9-80c1-49cf-b6ef-0280ac052f83',
+        'website_id' => '6ba7e1f0-22f3-4e3c-8114-736d405e83c0',
     ],
 
     // ---- Decline-offer routing state + offer analytics -----------------
@@ -80,7 +80,7 @@ return [
     // scheme; list the www. form too if it serves the funnel).
     //
     // site: tells this site's events apart from the main JG Debt Relief site,
-    // which reports to the same Umami website id under 'jgdebtrelief'.
+    // which sends 'jgdebtrelief' to its own Umami website.
     //
     // routing_state_key: HMAC key that signs the routing state carried on the
     // thank-you and offerwall URLs (?rs=). The session copy works without it;

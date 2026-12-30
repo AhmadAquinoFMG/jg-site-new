@@ -150,7 +150,7 @@ Common properties on every `ow_*` event:
 
 | Property | Notes |
 |---|---|
-| `site` | `jg_bid_on_calls` (the main site, on the same Umami website, sends `jgdebtrelief`) |
+| `site` | `jg_bid_on_calls` (the main site sends `jgdebtrelief`, to its own Umami website) |
 | `tracking_version` | `ow1` |
 | `environment`, `environment_reason` | section 6 |
 | `is_test`, `test_reason` | section 6. `is_test` is always exactly "scope is test" |
@@ -232,7 +232,7 @@ scope. Never average per-offer CTRs. Decline CTR uses only `live` keys ending
 
 ## 6. Production and test separation
 
-- Umami website `40f1f6d9-80c1-49cf-b6ef-0280ac052f83` (config `['umami']`, the
+- Umami website `6ba7e1f0-22f3-4e3c-8114-736d405e83c0` (config `['umami']`, the
   same id as `bin/funnel-slack-report.php`).
 - `environment = production` only on an exact host in
   `OFFER_ANALYTICS_PRODUCTION_HOSTS` (empty by default, so everything reports
@@ -361,7 +361,7 @@ verification.
    `"scope":"live"`, `"is_test":false`, `"test_reason":""`,
    `"placement_group":"unclassified"`, and the `offer-context.js?v=1` /
    `offerwall.js?v=4` script tags.
-3. Umami, website `40f1f6d9-80c1-49cf-b6ef-0280ac052f83`, from the deploy time:
+3. Umami, website `6ba7e1f0-22f3-4e3c-8114-736d405e83c0`, from the deploy time:
    no `ow_*` row has `is_test=false` together with `|test|` in `report_key`,
    or `is_test=true` with `|live|`.
 4. Take one decline `routing_id` from `ow_routing_decision`
